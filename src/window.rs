@@ -912,7 +912,7 @@ impl App {
             (false, _) => format!("interpreted (default); recompiled code for it ({n7} functions) can be chosen in Advanced > Sound processor"),
         };
         [
-            "Project Time Egg".to_string(),
+            "Project Scars of Time".to_string(),
             format!("{} (Nintendo DS), Preserved edition", self.shared.banner.0),
             "A native Windows program, recompiled from the game's own code.".to_string(),
             String::new(),
@@ -933,8 +933,8 @@ impl App {
             "THIS BUILD".to_string(),
             format!("Game: {} ({})", self.title.split(" (").next().unwrap_or_default(), self.shared.rom_id),
             match crate::runtime::build_info() {
-                "" => format!("Recompiler: Project Time Egg (nds-recomp {}), running from the tool, not a built program", env!("CARGO_PKG_VERSION")),
-                b => format!("Recompiler: Project Time Egg (nds-recomp {}), commit {b}", env!("CARGO_PKG_VERSION")),
+                "" => format!("Recompiler: Project Scars of Time (nds-recomp {}), running from the tool, not a built program", env!("CARGO_PKG_VERSION")),
+                b => format!("Recompiler: Project Scars of Time (nds-recomp {}), commit {b}", env!("CARGO_PKG_VERSION")),
             },
             "Edition: Preserved: the game as it is. Settings change only how it is shown, heard and controlled.".to_string(),
             String::new(),

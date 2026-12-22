@@ -624,7 +624,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_CLOSE => {
             let building = lock(&UI).as_ref().is_some_and(|u| u.job != 0);
             if building {
-                let (t, c) = (wide("A build is running. Stop it and close?"), wide("Project Time Egg"));
+                let (t, c) = (wide("A build is running. Stop it and close?"), wide("Project Scars of Time"));
                 // SAFETY: NUL-terminated strings; our own window.
                 if unsafe { MessageBoxW(hwnd, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) } != IDYES {
                     return 0;
@@ -723,7 +723,7 @@ pub fn run(default_rom: Option<PathBuf>) {
         windows_sys::Win32::UI::Controls::InitCommonControlsEx(&icc);
     }
     let (w, h) = (820, 812);
-    let Some(m) = Maker::new("NdsRecompBuilder", "Project Time Egg: build your game", proc_, 0, w, h) else { return };
+    let Some(m) = Maker::new("NdsRecompBuilder", "Project Scars of Time: build your game", proc_, 0, w, h) else { return };
     MAIN.store(m.hwnd, Ordering::Release);
     m.child("STATIC", "1. Your game: provide your own legally obtained ROM (.nds).", 0, 16, 12, w - 32, 22, 0);
     let rom = m.child("EDIT", &default_rom.map(|p| p.display().to_string()).unwrap_or_default(), WS_BORDER | WS_TABSTOP | 0x80 /* ES_AUTOHSCROLL */, 16, 38, w - 160, 26, ID_ROM);

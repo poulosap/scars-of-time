@@ -1,5 +1,5 @@
 // Shared by the recompiler's own build.rs and the build.rs written for every generated game:
-// put the Project Time Egg icon (icon.ico) into the program as Windows resource 1, using the
+// put the Project Scars of Time icon (icon.ico) into the program as Windows resource 1, using the
 // Windows SDK's resource compiler (rc.exe, part of the C++ build tools). If rc.exe can't be
 // found, the program is built without an icon: never a failed build over it.
 

@@ -1,9 +1,9 @@
-# Project Time Egg
+# Project Scars of Time
 
 **Play *Chrono Trigger* (Nintendo DS) as a native Windows program, rebuilt from its ROM on
 your own PC.**
 
-Project Time Egg is a **builder**, not a game. You provide your own legally
+Project Scars of Time is a **builder**, not a game. You provide your own legally
 obtained ROM (`.nds`); it translates the game's machine code into Rust, compiles that into a
 normal Windows `.exe`, and leaves the result beside your ROM. The repository holds no game
 files (code, pictures, music or text): the game only exists on the PC of whoever supplies it.
@@ -74,7 +74,7 @@ The builder, and the settings windows of a built game:
 
 A DS has two ARM processors: an **ARM9** that runs the game and an **ARM7** that runs sound,
 touch and other devices. Normally an emulator reads their instructions one at a time while
-the game runs. Project Time Egg does that work ahead of time (**static recompilation**):
+the game runs. Project Scars of Time does that work ahead of time (**static recompilation**):
 
 1. **Checking your ROM:** reads the ROM's layout (main program, its overlays and
    compressed sections) and confirms it's a DS ROM.
@@ -126,7 +126,7 @@ You need Windows 10 (1607) or later, a sound device, and about 25 minutes the fi
 
 ## Legal
 
-Project Time Egg is an independent, non-commercial project. It is not affiliated with,
+Project Scars of Time is an independent, non-commercial project. It is not affiliated with,
 endorsed by or sponsored by Nintendo or Square Enix. *Chrono Trigger* is a trademark of
 Square Enix; Nintendo DS is a trademark of Nintendo. The game names here only say which game
 the builder works with. Apart from a few screenshots of the game running, shown here to

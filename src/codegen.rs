@@ -443,7 +443,7 @@ pub fn generate(
             "[package]\nname = \"game\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[dependencies]\nnds-recomp = {{ path = \"{runtime}\" }}\n{deps}"
         ),
     )?;
-    // The program's icon (Project Time Egg), put in by a small build script.
+    // The program's icon (Project Scars of Time), put in by a small build script.
     write_bytes(&out.join("game/icon.ico"), include_bytes!("../assets/icon.ico"))?;
     write(
         &out.join("game/build.rs"),

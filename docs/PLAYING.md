@@ -1,6 +1,6 @@
 # Playing a game you built (Preserved edition)
 
-*Project Time Egg*
+*Project Scars of Time*
 
 A native Windows program made from your ROM. It runs the game's own code,
 recompiled; the pictures, music and text are read from your ROM each time it starts.

@@ -136,8 +136,8 @@ pub fn write(dir: &Path, cx: &Context, cpu: Option<&Cpu>) -> Result<PathBuf, Str
     let _ = writeln!(r, "Game: {} ({})", cx.title, cx.rom_id);
     let _ = writeln!(r, "Program: {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
     let _ = match crate::runtime::build_info() {
-        "" => writeln!(r, "Recompiler: Project Time Egg (nds-recomp {}), running from the tool, not a built program", env!("CARGO_PKG_VERSION")),
-        b => writeln!(r, "Recompiler: Project Time Egg (nds-recomp {}), commit {b}", env!("CARGO_PKG_VERSION")),
+        "" => writeln!(r, "Recompiler: Project Scars of Time (nds-recomp {}), running from the tool, not a built program", env!("CARGO_PKG_VERSION")),
+        b => writeln!(r, "Recompiler: Project Scars of Time (nds-recomp {}), commit {b}", env!("CARGO_PKG_VERSION")),
     };
     r.push_str(&system_info());
     r.push('\n');
