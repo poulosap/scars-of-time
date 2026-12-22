@@ -5,12 +5,32 @@ your own PC.**
 
 Project Time Egg is a **builder**, not a game. You provide your own legally
 obtained ROM (`.nds`); it translates the game's machine code into Rust, compiles that into a
-normal Windows `.exe`, and leaves the result beside your ROM. Nothing from the game (code,
-pictures, music or text) is part of this repository: the game only exists on the PC of
-whoever supplies it.
+normal Windows `.exe`, and leaves the result beside your ROM. The repository holds no game
+files (code, pictures, music or text): the game only exists on the PC of whoever supplies it.
+The screenshots below show a game built this way, running.
 
 This is the same approach as the well-known *Super Mario 64* decompilation and recompilation
 projects: the tools are public, the game is not, and everyone builds from their own copy.
+
+## Screenshots
+
+The recompiled game running natively (both DS screens, shown at 2x):
+
+| | | |
+|:-:|:-:|:-:|
+| <img src="docs/screenshots/game-house.png" width="256" alt="In Crono's house, with the touch-screen menu and map below"> | <img src="docs/screenshots/game-talk.png" width="256" alt="A conversation in Crono's house"> | <img src="docs/screenshots/game-world-map.png" width="256" alt="The opening flight over the world map"> |
+| Playing, with the DS touch-screen menu | Story scenes and text | The opening over the world map |
+| <img src="docs/screenshots/game-name-entry.png" width="256" alt="Naming a character with the touch-screen keyboard"> | <img src="docs/screenshots/game-settings.png" width="256" alt="The game's own settings screen"> | |
+| Touch-screen name entry | The game's own settings | |
+
+The builder, and the windows of a built game:
+
+| | |
+|:-:|:-:|
+| <img src="docs/screenshots/window-builder.png" width="420" alt="The builder window: choose your ROM, check what's needed, build"> | <img src="docs/screenshots/window-controls.png" width="420" alt="Controls window: keys, controller buttons and touch points"> |
+| The builder: choose your ROM, check what's needed, press Build | Controls: keyboard, controller and touch-screen spots |
+| <img src="docs/screenshots/window-sliders.png" width="320" alt="Sliders window: volume, sound buffer, screen sizes"> | <img src="docs/screenshots/window-about.png" width="380" alt="About window: what the program is and who made it"> |
+| Optional sliders between the presets | About: what it is and who made it |
 
 ## Which game
 
@@ -81,8 +101,9 @@ You need Windows 10 (1607) or later, a sound device, and about 25 minutes the fi
 
 ## The rules it keeps
 
-- **Provide your own legally obtained copy of the game** (its ROM, `.nds`). This project
-  contains no game code, graphics, music or text, and none will be shared here. Requests for
+- **Provide your own legally obtained copy of the game** (its ROM, `.nds`). The builder
+  contains no game code, graphics, music or text, and no game files will be shared here (the
+  screenshots only show what a build looks like). Requests for
   ROMs or built games will be closed.
 - **Built games stay with you.** A built program contains translated game code: never share
   it. Share this builder instead.
@@ -94,7 +115,8 @@ You need Windows 10 (1607) or later, a sound device, and about 25 minutes the fi
 Project Time Egg is an independent, non-commercial project. It is not affiliated with,
 endorsed by or sponsored by Nintendo or Square Enix. *Chrono Trigger* is a trademark of
 Square Enix; Nintendo DS is a trademark of Nintendo. The game names here only say which game
-the builder works with. This repository contains no copyrighted game material.
+the builder works with. Apart from a few screenshots of the game running, shown here to
+illustrate the project, this repository contains no copyrighted game material.
 
 Made by ANP (A. Poulos), with Claude (Anthropic): an AI-assisted recompilation project.
 
