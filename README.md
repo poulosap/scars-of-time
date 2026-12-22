@@ -23,7 +23,21 @@ The recompiled game running natively (both DS screens, shown at 2x):
 | <img src="docs/screenshots/game-name-entry.png" width="256" alt="Naming a character with the touch-screen keyboard"> | <img src="docs/screenshots/game-settings.png" width="256" alt="The game's own settings screen"> | |
 | Touch-screen name entry | The game's own settings | |
 
-The builder, and the windows of a built game:
+The game's window and its menu bar. Every setting is a menu choice (presets first, with
+optional sliders), and none of them change the game itself:
+
+| | |
+|:-:|:-:|
+| <img src="docs/screenshots/window-game.png" width="300" alt="The game window with its menu bar: Game, View, Sound, Controls, Tweaks, Advanced, Help"> | <img src="docs/screenshots/menu-view-size.png" width="320" alt="View menu: window size 1x to 8x, fullscreen, sharp or smooth scaling"> |
+| The game window and its menu bar | View: window size up to 8x or "fits the screen", fullscreen, sharp or smooth scaling |
+| <img src="docs/screenshots/menu-tweaks-screens.png" width="420" alt="Tweaks, Screens: stacked, side by side, picture-in-picture, detached"> | <img src="docs/screenshots/menu-tweaks-colours.png" width="420" alt="Tweaks, Colours: as stored, original DS screen, DS Lite, DSi, 3DS"> |
+| Screens: stacked, side by side, picture-in-picture or detached | Colours: as stored, or like an original DS, DS Lite, DSi or 3DS screen |
+| <img src="docs/screenshots/menu-sound.png" width="420" alt="Sound menu: volume, mute, sound buffer presets"> | <img src="docs/screenshots/menu-advanced.png" width="420" alt="Advanced menu: game priority, sound processor, sliders, save backups, reports"> |
+| Sound: volume, mute, and buffer presets for slower PCs | Advanced: priority, recompiled or interpreted sound processor, backups, reports |
+| <img src="docs/screenshots/menu-game.png" width="420" alt="Game menu: pause, pause when inactive, back up save now, open saves folder, exit"> | |
+| Game: pause, back up your save, open the saves folder | |
+
+The builder, and the settings windows of a built game:
 
 | | |
 |:-:|:-:|
