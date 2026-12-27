@@ -86,6 +86,12 @@ their old names (`nds_recomp::cpu` etc.). Files below marked (core) live in `cor
   ARM7 is asleep, at its next timer, or as soon as the ARM9 requests an ARM7 interrupt.
 - Display lines are processed by the ARM9 (`Bus::advance`), which also raises the ARM7's line
   interrupts from the ARM7's own DISPSTAT.
+- DMA decode differs per CPU: the ARM9's word count is 21 bits with 3-bit start timing at
+  bits 27-29 (immediate 0, V-blank 1, cartridge 5, GX FIFO 7); the ARM7's is 14 bits (16 on
+  channel 3; 0 = max) with 2-bit timing at bits 28-29 (immediate 0, V-blank 1, cartridge 2).
+  The ARM9 flags V-blank for the parked ARM7 (`Bus::vblank7`); the ARM7 runs its V-blank DMA
+  on its own registers at its next `advance`. This game's ARM7 uses none of these, so state
+  hashes are unchanged (audit B6, 2026-12-25).
 - **The ARM7's recompiled code** (2026-12-15). Its code isn't laid out in the ROM as it runs,
   so `build` step 1 (the interpreter intro run) also records every ARM7 block start and then
   snapshots the memory it ran from, as the ARM7 sees it (`arm7code::take`: WRAM

@@ -37,6 +37,36 @@ pub fn utc_stamp() -> String {
     format!("{y:04}-{m:02}-{d:02}_{:02}{:02}{:02}", rem / 3600, (rem / 60) % 60, rem % 60)
 }
 
+/// Write `data` to `path` so power loss can't leave a truncated file: write a sibling
+/// `<name>.tmp`, flush it to disk, then rename it over the original (atomic on NTFS).
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        // Antivirus or a backup tool can hold either file briefly; retry the swap before giving up.
+        let mut tries = 0;
+        loop {
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(_) if tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    })()
+    .map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("can't write {}: {e}", path.display())
+    })
+}
+
 /// 16-bit stereo PCM at the mixer's rate.
 pub fn write_wav(path: &std::path::Path, samples: &[i16]) -> Result<(), String> {
     let rate = crate::sound::OUT_RATE as u32;
@@ -237,9 +267,9 @@ pub fn run(cpu: &mut Cpu, opts: &RunOptions) -> String {
     }
     if let Some(path) = opts.save.as_ref().filter(|_| cpu.bus.arm7.save_dirty) {
         {
-            match std::fs::write(path, &cpu.bus.arm7.save) {
+            match write_atomic(path, &cpu.bus.arm7.save) {
                 Ok(()) => out.push_str(&format!("Save memory written to {}\n", path.display())),
-                Err(e) => out.push_str(&format!("Couldn't write save memory to {}: {e}\n", path.display())),
+                Err(e) => out.push_str(&format!("Couldn't write save memory: {e}\n")),
             }
         }
     }

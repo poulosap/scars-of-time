@@ -124,6 +124,8 @@ pub struct Bus {
     /// The real ARM7 runs (instead of the stand-in), and which CPU the bus is serving now.
     pub real7: bool,
     pub cpu7: bool,
+    /// V-blank began while the ARM7 was parked: its V-blank DMA starts when it next advances.
+    vblank7: bool,
     parked: Side,
     pub ipc: Ipc,
     /// The ARM7's own hardware: its WRAM, SPI devices, clock chip, save chip, sound.
@@ -174,6 +176,7 @@ impl Bus {
             unhandled: BTreeMap::new(),
             real7: false,
             cpu7: false,
+            vblank7: false,
             parked: Side::new(),
             ipc: Ipc::default(),
             hw7: crate::arm7::Hw7::default(),
@@ -531,7 +534,9 @@ impl Bus {
         match a {
             0x0400_0004 => {
                 let stat = u32::from(self.io16(a)) & 0xFFB8;
-                let in_line = self.now - (self.next_line - TICKS_PER_LINE);
+                // The ARM7's clock can trail the ARM9's, which owns the line counter, so
+                // "ticks into this line" saturates instead of underflowing.
+                let in_line = self.now.saturating_sub(self.next_line - TICKS_PER_LINE);
                 let vblank = (192..262).contains(&self.line);
                 let hblank = in_line >= 1606;
                 let target = ((stat >> 8) & 0xFF) | ((stat & 0x80) << 1);
@@ -617,13 +622,21 @@ impl Bus {
                     if cnt & (1 << 31) != 0 && old & (1 << 31) == 0 {
                         self.dma[n] = Dma { src: self.io32(word - 8), dst: self.io32(word - 4) };
                     }
-                    if cnt & (1 << 31) != 0 && (cnt >> 27) & 7 == 0 {
+                    // The ARM7's start timing is 2 bits at 28-29; the ARM9's 3 bits at 27-29.
+                    let timing = if self.cpu7 { (cnt >> 28) & 3 } else { (cnt >> 27) & 7 };
+                    if cnt & (1 << 31) != 0 && timing == 0 {
                         self.run_dma(n);
                     }
-                    if cnt & (1 << 31) != 0 && (cnt >> 27) & 7 == 7 {
+                    if !self.cpu7 && cnt & (1 << 31) != 0 && timing == 7 {
                         // Geometry FIFO DMA: the 3D engine isn't emulated yet; drop it.
                         self.gx_writes += u64::from(cnt & 0x1F_FFFF);
                         self.set_io32(word, cnt & !(1 << 31));
+                    }
+                    if !self.cpu7 && cnt & (1 << 31) != 0 && matches!((cnt >> 27) & 7, 2 | 3 | 4 | 6) {
+                        // Start timings the emulator doesn't run yet (2 h-blank, 3 display
+                        // start, 4 main-memory display, 6 GBA slot): record them so the
+                        // report can show a scene needs them.
+                        self.note(format!("ARM9 DMA{n} start timing {}", (cnt >> 27) & 7));
                     }
                 }
             }
@@ -835,11 +848,15 @@ impl Bus {
         let cnt = self.io32(0x0400_02B0) & 1;
         let p = u64::from(self.io32(0x0400_02B8)) | (u64::from(self.io32(0x0400_02BC)) << 32);
         let p = if cnt == 0 { p & 0xFFFF_FFFF } else { p };
-        let mut x = (p as f64).sqrt() as u64;
-        while x * x > p {
+        // The result always fits 32 bits (hardware returns 0xFFFFFFFF for the largest inputs),
+        // but near-max inputs overflow 64-bit squaring: clamp the first guess and square in
+        // 128 bits, or the correction loop below spins (release) or panics (tests).
+        let mut x = ((p as f64).sqrt() as u64).min(u64::from(u32::MAX));
+        let p = u128::from(p);
+        while u128::from(x) * u128::from(x) > p {
             x -= 1;
         }
-        while (x + 1) * (x + 1) <= p {
+        while x < u64::from(u32::MAX) && (u128::from(x) + 1) * (u128::from(x) + 1) <= p {
             x += 1;
         }
         self.set_io32(0x0400_02B0, cnt);
@@ -905,6 +922,16 @@ impl Bus {
             // Display lines are timed by the ARM9, which runs first in each slice.
             self.advance_timers();
             crate::arm7::advance(self);
+            if std::mem::take(&mut self.vblank7) {
+                // V-blank began while this side was parked: start its V-blank DMA now, from
+                // its own registers (the swap in `switch_side` put them in `self.io`/`self.dma`).
+                for n in 0..4 {
+                    let cnt = self.io32(0x0400_00B8 + 12 * n as u32);
+                    if cnt & (1 << 31) != 0 && (cnt >> 28) & 3 == 1 {
+                        self.run_dma(n);
+                    }
+                }
+            }
             return;
         }
         while self.now >= self.next_line {
@@ -920,6 +947,10 @@ impl Bus {
             self.line = (self.line + 1) % LINES;
             let stat = self.io32(0x0400_0004);
             if self.real7 {
+                if self.line == 192 {
+                    // V-blank DMA starts regardless of the DISPSTAT interrupt enables.
+                    self.vblank7 = true;
+                }
                 // The ARM7 gets its own line interrupts, from its own DISPSTAT.
                 let stat7 = rd32(&self.parked.io, 4);
                 let target7 = u64::from(((stat7 >> 8) & 0xFF) | ((stat7 & 0x80) << 1));
@@ -997,8 +1028,14 @@ impl Bus {
     fn run_dma(&mut self, n: usize) {
         let base = 0x0400_00B0 + 12 * n as u32;
         let cnt = self.io32(base + 8);
-        let words = cnt & 0x1F_FFFF;
-        let count = if words == 0 { 0x20_0000 } else { words };
+        // The ARM9 counts words in 21 bits; the ARM7 in 14 (16 on channel 3). 0 means the max.
+        let (mask, max) = match (self.cpu7, n) {
+            (false, _) => (0x1F_FFFF, 0x20_0000),
+            (true, 3) => (0xFFFF, 0x1_0000),
+            (true, _) => (0x3FFF, 0x4000),
+        };
+        let words = cnt & mask;
+        let count = if words == 0 { max } else { words };
         let wide = cnt & (1 << 26) != 0;
         let step = if wide { 4 } else { 2 };
         let dctl = (cnt >> 21) & 3;
@@ -1026,7 +1063,8 @@ impl Bus {
         self.dma[n].src = src;
         self.dma[n].dst = if dctl == 3 { self.io32(base + 4) } else { dst };
         self.now += u64::from(count);
-        let timing = (cnt >> 27) & 7;
+        // The ARM7's start timing is 2 bits at 28-29 (immediate 0, V-blank 1, cartridge 2).
+        let timing = if self.cpu7 { (cnt >> 28) & 3 } else { (cnt >> 27) & 7 };
         if cnt & (1 << 25) == 0 || timing == 0 {
             self.set_io32(base + 8, cnt & !(1 << 31));
         }
@@ -1060,8 +1098,10 @@ impl Bus {
         for n in 0..4 {
             let base = 0x0400_00B0 + 12 * n as u32;
             let cnt = self.io32(base + 8);
+            // "DS cartridge" start timing: 5 in the ARM9's 3-bit field, 2 in the ARM7's 2-bit one.
+            let timing = if self.cpu7 { (cnt >> 28) & 3 } else { (cnt >> 27) & 7 };
             let card_timing = if self.cpu7 { 2 } else { 5 };
-            if cnt & (1 << 31) != 0 && (cnt >> 27) & 7 == card_timing {
+            if cnt & (1 << 31) != 0 && timing == card_timing {
                 let mut dst = self.dma[n].dst;
                 while self.card.words_left > 0 {
                     let v = self.card_data();

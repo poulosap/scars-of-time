@@ -107,8 +107,10 @@ impl Source {
             return Some(Source::Hat(s, d));
         }
         if let Some(rest) = v.strip_prefix('a') {
-            let (n, sign) = rest.split_at(rest.len().checked_sub(1)?);
-            return Some(Source::Axis(n.parse().ok()?, sign == "+"));
+            // By suffix, not byte index: controllers.ini is hand-edited, and a non-ASCII
+            // character (a typographic minus, say) must parse as "unknown", not panic.
+            let (n, up) = rest.strip_suffix('+').map(|n| (n, true)).or_else(|| rest.strip_suffix('-').map(|n| (n, false)))?;
+            return Some(Source::Axis(n.parse().ok()?, up));
         }
         None
     }
@@ -458,5 +460,15 @@ mod tests {
         assert_eq!(back.map, p.map);
         assert_eq!((back.right_x, back.right_y), (Some((4, false)), Some((1, true))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_parse_survives_non_ascii() {
+        assert!(matches!(Source::parse("a4+"), Some(Source::Axis(4, true))));
+        assert!(matches!(Source::parse("a4-"), Some(Source::Axis(4, false))));
+        // A typographic minus (multi-byte) must parse as unknown, not panic mid-character.
+        assert!(Source::parse("a4−").is_none());
+        assert!(Source::parse("a−").is_none());
+        assert!(Source::parse("é").is_none());
     }
 }

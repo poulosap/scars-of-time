@@ -401,10 +401,35 @@ pub fn install_crash_handler() {
     unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };
 }
 
+/// True when `name` is one this program wrote: a report or crash folder
+/// (`YYYY-MM-DD_HHMMSS-...`) or a session report (`session-YYYY-MM-DD_HHMMSS.txt`).
+fn is_report_name(name: &str) -> bool {
+    fn stamped(b: &[u8], end: u8) -> bool {
+        b.len() >= 18
+            && b[..18].iter().enumerate().all(|(i, &c)| match i {
+                4 | 7 => c == b'-',
+                10 => c == b'_',
+                17 => c == end,
+                _ => c.is_ascii_digit(),
+            })
+    }
+    match name.strip_prefix("session-") {
+        Some(rest) => rest.len() == 21 && rest.ends_with(".txt") && stamped(rest.as_bytes(), b'.'),
+        None => stamped(name.as_bytes(), b'-'),
+    }
+}
+
 /// Keep only the newest `keep` entries (folders or files) in `dir`.
+/// Only entries this program named (stamped report/crash folders and
+/// `session-<stamp>.txt` reports) are counted or deleted, so anything the
+/// player put there stays.
 pub fn prune(dir: &Path, keep: usize) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
-    let mut names: Vec<PathBuf> = read.filter_map(Result::ok).map(|e| e.path()).collect();
+    let mut names: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| is_report_name(&n.to_string_lossy())))
+        .collect();
     // Names start with the UTC time, so they sort oldest first.
     names.sort();
     let extra = names.len().saturating_sub(keep);
@@ -431,6 +456,18 @@ mod tests {
         assert_eq!(back.at(5), (0x03FE, Some((10, 20))));
         assert_eq!(back.at(8), (0x03FE, Some((10, 20))));
         assert_eq!(back.at(100), (0x03FF, None));
+    }
+
+    #[test]
+    fn prune_counts_only_report_names() {
+        assert!(is_report_name("2026-12-25_091500-crash"));
+        assert!(is_report_name("2026-12-25_091500-report"));
+        assert!(is_report_name("session-2026-12-25_091500.txt"));
+        assert!(!is_report_name("notes.txt"));
+        assert!(!is_report_name("session-notes.txt"));
+        assert!(!is_report_name("2026-12-25 091500-crash"));
+        assert!(!is_report_name("2026-12-25_0915-crash"));
+        assert!(!is_report_name("a026-12-25_091500-crash"));
     }
 
 }

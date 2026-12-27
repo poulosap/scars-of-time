@@ -146,7 +146,13 @@ pub fn lookup(cpu: &mut Cpu) -> Option<fn(&mut Cpu)> {
         if def.thumb != cpu.t {
             continue;
         }
-        let total = page_total(&cpu.bus, def.start, def.end) + 1;
+        let mut total = page_total(&cpu.bus, def.start, def.end) + 1;
+        if def.start >> 24 == 0x03 {
+            // ARM7 WRAM: which bytes these addresses name depends on the WRAM mapping
+            // (WRAMCNT, the ARM9's 0x04000247, read exactly as `arm7::wram_at` reads it),
+            // so a check cached under one mapping must not be trusted under another.
+            total += u64::from(cpu.bus.other_io()[0x247] & 3) << 62;
+        }
         if rt.cache[i].0 != total {
             rt.checks += 1;
             let len = (def.end - def.start) as usize;

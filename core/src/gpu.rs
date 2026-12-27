@@ -895,11 +895,11 @@ impl Gpu {
                     window[sx] = true;
                     continue;
                 }
-                // Lower-numbered sprites are drawn later, so they win unless a higher-numbered
-                // one has better priority.
-                if out[sx].is_none_or(|p| prio <= p.prio) {
-                    out[sx] = Some(Px { color, layer: 4, prio, semi: mode == 1 });
-                }
+                // Between sprites the lower OAM number always wins, whatever the priority
+                // bits say; those bits only rank the winning pixel against backgrounds in
+                // compose. Drawing back-to-front, the later (lower-numbered) sprite simply
+                // overwrites, carrying its own priority and semi flag.
+                out[sx] = Some(Px { color, layer: 4, prio, semi: mode == 1 });
             }
         }
     }

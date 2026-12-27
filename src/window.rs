@@ -209,11 +209,21 @@ pub fn play(rom: Vec<u8>, tables: Tables, extras: Extras, title: String, opts: P
     let menu_wake = event_loop.create_proxy();
     let emu_shared = Arc::clone(&shared);
     let save = opts.save.clone();
+    let caption = if opts.native { APP_NAME.to_string() } else { format!("{APP_NAME} (interpreter)") };
     let emu = std::thread::Builder::new()
         .name("emulation".into())
         .stack_size(512 * 1024 * 1024)
         .spawn(move || {
-            if let Err(e) = emulate(rom, tables, extras, &opts, &emu_shared, &wake) {
+            // The whole thread is guarded: a panic outside the per-frame guard (controller
+            // polling, drawing, backups) must still close the window with a message instead
+            // of leaving a frozen picture with no explanation.
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emulate(rom, tables, extras, &opts, &emu_shared, &wake)));
+            let failed = match ran {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e),
+                Err(_) => Some(format!("the program hit an internal error: {}", crate::diag::take_panic().unwrap_or_default())),
+            };
+            if let Some(e) = failed {
                 *lock(&emu_shared.error) = Some(e);
             }
             emu_shared.quit.store(true, Ordering::SeqCst);
@@ -225,6 +235,7 @@ pub fn play(rom: Vec<u8>, tables: Tables, extras: Extras, title: String, opts: P
         window: None,
         shared: Arc::clone(&shared),
         title,
+        caption,
         window2: None,
         pointer: [((0.0, 0.0), false); 2],
         painters: [Paint::Gdi(gdi::Painter::default()), Paint::Gdi(gdi::Painter::default())],
@@ -494,15 +505,34 @@ pub fn backup_dir(save: &Path) -> PathBuf {
     save.parent().unwrap_or(Path::new(".")).join("save backups")
 }
 
+/// True when `name` is one of this save's own backups: `<stem> YYYY-MM-DD_HHMMSS.sav`.
+fn is_backup_of(stem: &str, name: &str) -> bool {
+    let Some(ts) = name.strip_prefix(stem).and_then(|r| r.strip_prefix(' ')).and_then(|r| r.strip_suffix(".sav")) else {
+        return false;
+    };
+    // Exactly the shape utc_stamp writes, so another game's backups and hand-placed
+    // files in the shared folder are never rotated out.
+    ts.len() == 17
+        && ts.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'_',
+            _ => b.is_ascii_digit(),
+        })
+}
+
 /// Copy `data` into the backups folder as `<name> <UTC>.sav`, keeping the newest few.
 pub fn backup(save: &Path, data: &[u8]) -> Result<PathBuf, String> {
     let dir = backup_dir(save);
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let stem = save.file_stem().map_or("save".into(), |s| s.to_string_lossy().into_owned());
     let path = dir.join(format!("{stem} {}.sav", crate::runtime::utc_stamp()));
-    std::fs::write(&path, data).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    crate::runtime::write_atomic(&path, data)?;
     let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "sav")).collect())
+        .map(|r| {
+            r.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.file_name().is_some_and(|n| is_backup_of(&stem, &n.to_string_lossy())))
+                .collect()
+        })
         .unwrap_or_default();
     old.sort();
     while old.len() > SAVE_BACKUPS {
@@ -512,14 +542,16 @@ pub fn backup(save: &Path, data: &[u8]) -> Result<PathBuf, String> {
 }
 
 /// Write the save file; with backups on, the copy it replaces is kept first.
+/// A failed backup never blocks the save itself: the save is the player's progress.
 fn write_save(path: &Path, data: &[u8], backups: bool) -> Result<(), String> {
     if backups
         && let Ok(old) = std::fs::read(path)
         && old != data
+        && let Err(e) = backup(path, &old)
     {
-        backup(path, &old)?;
+        eprintln!("couldn't back up the save first: {e}");
     }
-    std::fs::write(path, data).map_err(|e| format!("can't write {}: {e}", path.display()))
+    crate::runtime::write_atomic(path, data)
 }
 
 fn emulate(rom: Vec<u8>, tables: Tables, extras: Extras, opts: &PlayOptions, shared: &Shared, wake: &EventLoopProxy<()>) -> Result<(), String> {
@@ -553,6 +585,7 @@ fn emulate(rom: Vec<u8>, tables: Tables, extras: Extras, opts: &PlayOptions, sha
     let mut next = Instant::now();
     let mut frames: u64 = 0;
     let mut saved_at = 0u64;
+    let mut save_warned = false;
     let started = Instant::now();
     let mut pad = Pad::default();
     let mut last_frame = vec![0u32; W * H * 2];
@@ -727,11 +760,14 @@ fn emulate(rom: Vec<u8>, tables: Tables, extras: Extras, opts: &PlayOptions, sha
             Ok(()) => None,
         };
         if let Some((kind, why)) = failed {
-            // The save first, then the report.
+            // The save first, then the report; if even a rescue copy fails there is
+            // nowhere left to put it.
             if cpu.bus.arm7.save_dirty
                 && let Some(path) = &opts.save
             {
-                let _ = write_save(path, &cpu.bus.arm7.save, s.save_backups);
+                if write_save(path, &cpu.bus.arm7.save, s.save_backups).is_err() {
+                    let _ = crate::runtime::write_atomic(&path.with_extension("rescue.sav"), &cpu.bus.arm7.save);
+                }
                 cpu.bus.arm7.save_dirty = false;
             }
             let at = if s.crash_reports { report(kind, &why, &cpu, &session, kind == "panic") } else { None };
@@ -817,20 +853,39 @@ fn emulate(rom: Vec<u8>, tables: Tables, extras: Extras, opts: &PlayOptions, sha
             // backlog. If that leaves the sound queue low, the refill above runs frames at once.
             next = now;
         }
-        // Write the save file a few seconds after the game last changed it.
+        // Write the save file a few seconds after the game last changed it. A failed write
+        // (OneDrive or an antivirus holding the file briefly) never quits the game: the save
+        // stays in memory and the write is retried a few seconds later.
         if cpu.bus.arm7.save_dirty && frames - saved_at > 180 {
-            if let Some(path) = &opts.save {
-                write_save(path, &cpu.bus.arm7.save, s.save_backups)?;
-            }
-            cpu.bus.arm7.save_dirty = false;
             saved_at = frames;
+            match opts.save.as_ref().map_or(Ok(()), |path| write_save(path, &cpu.bus.arm7.save, s.save_backups)) {
+                Ok(()) => {
+                    cpu.bus.arm7.save_dirty = false;
+                    save_warned = false;
+                }
+                Err(e) => {
+                    if !save_warned {
+                        save_warned = true;
+                        *lock(&shared.note) = Some(format!("Couldn't write the save, so it is kept in memory and retried every few seconds.\n{e}"));
+                        let _ = wake.send_event(());
+                    }
+                }
+            }
         }
     };
     let s = lock(&shared.settings).clone();
+    // The final save flush must never silently lose progress: on failure, try a rescue copy
+    // beside the save, and tell the player either way.
+    let mut save_note = None;
     if cpu.bus.arm7.save_dirty
         && let Some(path) = &opts.save
+        && let Err(e) = write_save(path, &cpu.bus.arm7.save, s.save_backups)
     {
-        write_save(path, &cpu.bus.arm7.save, s.save_backups)?;
+        let rescue = path.with_extension("rescue.sav");
+        save_note = Some(match crate::runtime::write_atomic(&rescue, &cpu.bus.arm7.save) {
+            Ok(()) => format!("{e}\n\nThe save was written beside it as\n{}\nRename it over the .sav to use it.", rescue.display()),
+            Err(e2) => format!("{e}\n\nA rescue copy failed too: {e2}"),
+        });
     }
     if let (Some(dir), Some(h)) = (&opts.harvest, &cpu.harvest)
         && h.entry_count() > 0
@@ -844,7 +899,13 @@ fn emulate(rom: Vec<u8>, tables: Tables, extras: Extras, opts: &PlayOptions, sha
         session.write(dir, &opts.title, cpu.rt.enabled)?;
         crate::diag::prune(dir, s.keep as usize);
     }
-    result
+    match save_note {
+        Some(n) => Err(match result {
+            Err(e) => format!("{e}\n\n{n}"),
+            Ok(()) => n,
+        }),
+        None => result,
+    }
 }
 
 struct App {
@@ -853,6 +914,9 @@ struct App {
     window2: Option<Window>,
     shared: Arc<Shared>,
     title: String,
+    /// Title-bar text: always the project's name. The game's own name (`title`) stays in the
+    /// About window and the reports, read from the owner's ROM at run time.
+    caption: String,
     /// Per window (main, touch-screen): mouse position and whether the left button is down.
     pointer: [((f64, f64), bool); 2],
     /// Drawing for each window when Windows asks for a repaint (standard renderer only).
@@ -865,6 +929,9 @@ struct App {
     menu_wake: Option<EventLoopProxy<()>>,
     save: Option<PathBuf>,
 }
+
+/// The name every game window shows in its title bar.
+const APP_NAME: &str = "Scars of Time";
 
 const HELP: &str = "Keys (change them in Controls > Configure, or F1):\n\
     D-pad: arrow keys    A: X    B: Z    X: S    Y: A\n\
@@ -963,7 +1030,7 @@ impl App {
             } else {
                 ""
             };
-            w.set_title(&format!("{}{why}", self.title));
+            w.set_title(&format!("{}{why}", self.caption));
         }
     }
 
@@ -1010,7 +1077,7 @@ impl App {
         if want && self.window2.is_none() {
             let n = f64::from(s.second_scale);
             let attrs = with_icon(Window::default_attributes())
-                .with_title(format!("{} - Touch screen", self.title))
+                .with_title(format!("{} - Touch screen", self.caption))
                 .with_inner_size(LogicalSize::new(W as f64 * n, H as f64 * n));
             if let Ok(w) = el.create_window(attrs) {
                 if let Ok(handle) = w.window_handle()
@@ -1316,7 +1383,7 @@ impl ApplicationHandler<()> for App {
         }
         let note = lock(&self.shared.note).take();
         if let Some(n) = note {
-            menubar::message(self.hwnd(), &self.title, &n);
+            menubar::message(self.hwnd(), &self.caption, &n);
         }
         for cmd in menubar::take() {
             self.command(el, cmd);
@@ -1334,7 +1401,7 @@ impl ApplicationHandler<()> for App {
         let (pw, ph) = base_size(&s, Win::Main);
         // Created at 2x when "largest that fits" (0) is chosen; `resize` below fits it.
         let n = f64::from(if s.window_scale == 0 { 2 } else { s.window_scale });
-        let attrs = with_icon(Window::default_attributes().with_title(&self.title).with_inner_size(LogicalSize::new(pw * n, ph * n)));
+        let attrs = with_icon(Window::default_attributes().with_title(&self.caption).with_inner_size(LogicalSize::new(pw * n, ph * n)));
         match el.create_window(attrs) {
             Ok(w) => {
                 if let Ok(handle) = w.window_handle()
@@ -1950,5 +2017,15 @@ mod tests {
         s.swap_screens = false;
         s.layout = Layout::Detached;
         assert_eq!(touch_at((20.0, 10.0), (512, 384), &s, Win::Second), Some((10, 5)));
+    }
+
+    #[test]
+    fn backup_rotation_matches_only_own_backups() {
+        assert!(is_backup_of("game", "game 2026-12-25_091500.sav"));
+        assert!(!is_backup_of("game", "other 2026-12-25_091500.sav"));
+        assert!(!is_backup_of("game", "game2 2026-12-25_091500.sav"));
+        assert!(!is_backup_of("game", "game keep-this-one.sav"));
+        assert!(!is_backup_of("game", "game 2026-12-25 091500.sav"));
+        assert!(!is_backup_of("game", "game 2026-12-25_091500.bak"));
     }
 }

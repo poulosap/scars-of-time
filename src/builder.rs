@@ -83,6 +83,15 @@ fn checks(rom: Option<&Path>, out: Option<&Path>) -> Vec<Check> {
     });
     let sdk = crate::diag::reg_value(r"SOFTWARE\Microsoft\Windows Kits\Installed Roots", "KitsRoot10");
     v.push(Check { what: "Windows SDK", ok: sdk.is_some(), detail: sdk.unwrap_or_else(|| "not found (comes with the C++ build tools)".into()), get: Some("https://developer.microsoft.com/windows/downloads/windows-sdk/"), needed: true });
+    // The generated workspace uses `nds-core` from the recompiler's source, found at run time.
+    let src = crate::codegen::find_runtime_crate();
+    v.push(Check {
+        what: "Recompiler source (the nds-recomp folder)",
+        ok: src.is_some(),
+        detail: src.map_or_else(|| "not found: keep this program next to its nds-recomp source folder".into(), |p| p.display().to_string()),
+        get: None,
+        needed: true,
+    });
     let cache = std::env::var("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|_| std::env::var("USERPROFILE").map(|h| PathBuf::from(h).join(".cargo")))
@@ -898,7 +907,7 @@ fn replace_save(owner: HWND, save: &Path, data: &[u8], what: &str) {
     {
         return message(owner, "Saves", &format!("Couldn't back up the current save, so nothing was changed: {e}"));
     }
-    match std::fs::write(save, data) {
+    match crate::runtime::write_atomic(save, data) {
         Ok(()) => message(owner, "Saves", &format!("{what}. The game uses it the next time it starts. (The save it replaced is kept as a backup.)")),
         Err(e) => message(owner, "Saves", &format!("Couldn't write the save: {e}")),
     }

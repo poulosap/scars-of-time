@@ -28,6 +28,28 @@ pub struct Options {
     pub fast_linker: bool,
 }
 
+/// The nds-recomp source folder, found at RUN time: the generated workspace uses `nds-core`
+/// from it by path, and the folder the builder was *compiled* in is only right on the PC that
+/// built it. Looked for next to the running exe and up its parent folders (the folder itself,
+/// or an `nds-recomp` folder inside it), then the compile-time folder if it still exists.
+pub fn find_runtime_crate() -> Option<PathBuf> {
+    let is_it = |d: &Path| std::fs::read_to_string(d.join("Cargo.toml")).is_ok_and(|t| t.contains("name = \"nds-recomp\""));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(start) = exe.parent()
+    {
+        for dir in start.ancestors() {
+            if is_it(dir) {
+                return Some(dir.to_path_buf());
+            }
+            let beside = dir.join("nds-recomp");
+            if is_it(&beside) {
+                return Some(beside);
+            }
+        }
+    }
+    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))).filter(|p| is_it(p))
+}
+
 /// Whether this PC's Rust toolchain includes rust-lld (it normally does).
 pub fn rust_lld_available() -> bool {
     std::process::Command::new("rustc")
@@ -157,9 +179,12 @@ fn fast_alu(a: &AluIns, at: u32, thumb: bool) -> Option<String> {
 }
 
 /// Straight Rust for a simple load or store (`[rn, #imm]` or `[rn, rm, lsl #n]`, no write-back),
-/// or `None` to use the shared method.
-fn fast_mem(m: &MemIns, at: u32, thumb: bool) -> Option<String> {
-    if !m.pre || m.wback || m.size == MemSize::Dword || m.rd == 15 {
+/// or `None` to use the shared method. With `arm7` set, stores always return `None`: the shared
+/// `ex_mem` checks `bus.halt_request` (a HALTCNT sleep request) after every store, and the fast
+/// path does not, so a recompiled ARM7 store must go through `ex_mem` to halt at the right
+/// instruction (A2). ARM7 loads stay fast.
+fn fast_mem(m: &MemIns, at: u32, thumb: bool, arm7: bool) -> Option<String> {
+    if !m.pre || m.wback || m.size == MemSize::Dword || m.rd == 15 || (arm7 && !m.load) {
         return None;
     }
     let off = match m.off {
@@ -189,7 +214,7 @@ fn emit_ins(out: &mut String, ins: &Ins, at: u32, thumb: bool, tick: u64) {
     // The common forms as straight Rust (they never move the PC).
     let fast = match &ins.kind {
         Kind::Alu(a) => fast_alu(a, at, thumb),
-        Kind::Mem(m) => fast_mem(m, at, thumb),
+        Kind::Mem(m) => fast_mem(m, at, thumb, tick == 2),
         _ => None,
     };
     if let Some(code) = fast {
@@ -311,6 +336,65 @@ pub const HARDENING: &str = r#"# Written by nds-recomp. Hardening for the built 
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
 "#;
+
+/// Proof that `HARDENING` reached the built program: cargo lets environment variables and
+/// config files elsewhere override the generated `.cargo/config.toml`, so the exe itself is
+/// checked - crt-static means none of the dynamic C runtime's DLLs may be imported, and
+/// /DEPENDENTLOADFLAG:0x800 writes 0x800 into the load-config directory's DependentLoadFlags.
+pub fn verify_hardened(pe: &[u8]) -> Result<(), String> {
+    let u16_at = |at: usize| pe.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]])).ok_or_else(|| format!("the file ends before {:#x}", at + 2));
+    let u32_at = |at: usize| pe.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(|| format!("the file ends before {:#x}", at + 4));
+    if u16_at(0)? != 0x5a4d {
+        return Err("it has no MZ header".into());
+    }
+    let pe_at = u32_at(0x3c)? as usize;
+    if u32_at(pe_at)? != 0x4550 {
+        return Err("it has no PE signature".into());
+    }
+    let opt = pe_at + 24;
+    if u16_at(opt)? != 0x20b {
+        return Err("it isn't a 64-bit program".into());
+    }
+    let dirs = u32_at(opt + 108)? as usize;
+    let dir = |i: usize| if i < dirs { u32_at(opt + 112 + i * 8) } else { Ok(0) };
+    // Where an address in the loaded program (RVA) sits in the file, via the section headers.
+    let sections = u16_at(pe_at + 6)? as usize;
+    let shdr = opt + u16_at(pe_at + 20)? as usize;
+    let file_at = |rva: u32| -> Result<usize, String> {
+        for s in 0..sections {
+            let h = shdr + s * 40;
+            let va = u32_at(h + 12)?;
+            if rva >= va && rva - va < u32_at(h + 8)?.max(u32_at(h + 16)?) {
+                return Ok((u32_at(h + 20)? + (rva - va)) as usize);
+            }
+        }
+        Err(format!("address {rva:#x} is outside every section"))
+    };
+    let imports = dir(1)?;
+    if imports != 0 {
+        let mut d = file_at(imports)?;
+        loop {
+            let name = u32_at(d + 12)?; // IMAGE_IMPORT_DESCRIPTOR.Name; 0 ends the list
+            if name == 0 {
+                break;
+            }
+            let dll: String = pe.get(file_at(name)?..).unwrap_or(&[]).iter().take_while(|&&b| b != 0).take(64).map(|b| b.to_ascii_lowercase() as char).collect();
+            if ["vcruntime", "msvcp", "api-ms-win-crt-", "ucrtbase"].iter().any(|p| dll.starts_with(p)) {
+                return Err(format!("the C runtime isn't built in (it imports {dll})"));
+            }
+            d += 20;
+        }
+    }
+    let cfg = dir(10)?;
+    if cfg == 0 {
+        return Err("it has no load-config directory, so DLLs aren't restricted to System32".into());
+    }
+    let at = file_at(cfg)?;
+    if u32_at(at)? < 80 || u16_at(at + 78)? & 0x800 == 0 {
+        return Err("its DLLs aren't restricted to System32 (DependentLoadFlags lost)".into());
+    }
+    Ok(())
+}
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
@@ -488,4 +572,58 @@ pub fn generate(
     let config = if opts.fast_linker { HARDENING.replace("[target.x86_64-pc-windows-msvc]\n", "[target.x86_64-pc-windows-msvc]\nlinker = \"rust-lld\"\n") } else { HARDENING.to_string() };
     write(&out.join(".cargo/config.toml"), &config)?;
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A minimal PE32+: one section mapping RVA 0x1000..0x1200 to file 0x200..0x400, a
+    /// load-config there (DependentLoadFlags = `dlf`) and one import (`dll`, nul-terminated).
+    fn pe(dll: &[u8], dlf: u16) -> Vec<u8> {
+        let mut p = vec![0u8; 0x400];
+        p[0] = b'M';
+        p[1] = b'Z';
+        p[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        p[0x40..0x44].copy_from_slice(b"PE\0\0");
+        p[0x46..0x48].copy_from_slice(&1u16.to_le_bytes()); // one section
+        p[0x54..0x56].copy_from_slice(&240u16.to_le_bytes()); // optional header size
+        p[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+
+        p[0xc4..0xc8].copy_from_slice(&16u32.to_le_bytes()); // data directories
+        p[0xd0..0xd4].copy_from_slice(&0x1100u32.to_le_bytes()); // imports: RVA, size
+        p[0xd4..0xd8].copy_from_slice(&40u32.to_le_bytes());
+        p[0x118..0x11c].copy_from_slice(&0x1000u32.to_le_bytes()); // load config: RVA, size
+        p[0x11c..0x120].copy_from_slice(&0x140u32.to_le_bytes());
+        p[0x150..0x154].copy_from_slice(&0x200u32.to_le_bytes()); // section: virtual size,
+        p[0x154..0x158].copy_from_slice(&0x1000u32.to_le_bytes()); // address, raw size, raw at
+        p[0x158..0x15c].copy_from_slice(&0x200u32.to_le_bytes());
+        p[0x15c..0x160].copy_from_slice(&0x200u32.to_le_bytes());
+        p[0x200..0x204].copy_from_slice(&0x140u32.to_le_bytes()); // load config Size
+        p[0x24e..0x250].copy_from_slice(&dlf.to_le_bytes()); // DependentLoadFlags
+        p[0x30c..0x310].copy_from_slice(&0x1180u32.to_le_bytes()); // import descriptor's Name
+        p[0x380..0x380 + dll.len()].copy_from_slice(dll);
+        p
+    }
+
+    #[test]
+    fn hardened_pe_passes() {
+        assert_eq!(super::verify_hardened(&pe(b"KERNEL32.dll\0", 0x800)), Ok(()));
+    }
+
+    #[test]
+    fn dynamic_crt_import_fails() {
+        let e = super::verify_hardened(&pe(b"VCRUNTIME140.dll\0", 0x800)).unwrap_err();
+        assert!(e.contains("vcruntime140.dll"), "{e}");
+    }
+
+    #[test]
+    fn missing_dependent_load_flag_fails() {
+        let e = super::verify_hardened(&pe(b"KERNEL32.dll\0", 0)).unwrap_err();
+        assert!(e.contains("System32"), "{e}");
+    }
+
+    #[test]
+    fn short_or_odd_files_error_not_panic() {
+        assert!(super::verify_hardened(&[]).is_err());
+        assert!(super::verify_hardened(b"MZ").is_err());
+        assert!(super::verify_hardened(&pe(b"KERNEL32.dll\0", 0x800)[..0x100]).is_err());
+    }
 }

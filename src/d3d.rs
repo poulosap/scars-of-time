@@ -189,7 +189,13 @@ impl Renderer {
         // each call; every buffer has the size its description says.
         unsafe {
             if self.size != (w, h) || self.rtv.is_none() {
+                // DXGI refuses to resize while anything still holds the old back buffer. The
+                // previous frame left it bound as the render target, so unbind it, drop our
+                // view of it, and flush so the release reaches the driver before the resize;
+                // otherwise ResizeBuffers fails and the window falls back to GDI for good.
+                self.ctx.OMSetRenderTargets(None, None);
                 self.rtv = None;
+                self.ctx.Flush();
                 self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
                 let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
                 let mut rtv = None;

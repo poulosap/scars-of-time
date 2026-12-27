@@ -121,7 +121,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map(|d| nds_recomp::harvest::load(Path::new(d)))
                 .unwrap_or_default();
             let a = analyse::analyse_with(&rom, &extras);
-            let runtime_crate = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let runtime_crate = nds_recomp::codegen::find_runtime_crate()
+                .ok_or("can't find the recompiler's source (the nds-recomp folder): keep this exe next to it")?;
             let opts = nds_recomp::codegen::Options {
                 runtime_crate,
                 only,
@@ -282,6 +283,11 @@ fn build(rom_path: &Path, out: Option<PathBuf>, flags: BuildFlags) -> Result<(),
     // Code the game builds while running isn't in the ROM: play the intro to record it, and
     // add whatever the game recorded while being played (its harvest folder).
     let harvest_dir = out.join("harvest");
+    // The generated workspace uses `nds-core` by path: find the source now, before the long
+    // intro run, so a moved checkout or a copied builder exe stops with a clear message up
+    // front instead of a raw cargo error at step 4.
+    let runtime_crate = nds_recomp::codegen::find_runtime_crate()
+        .ok_or("can't find the recompiler's source (the nds-recomp folder): keep this exe next to it")?;
     progress(show, 1, 0, 1);
     println!("1/4  Playing the intro to record code the game creates as it runs ...");
     let code7 = {
@@ -329,7 +335,7 @@ fn build(rom_path: &Path, out: Option<PathBuf>, flags: BuildFlags) -> Result<(),
     progress(show, 3, 0, 1);
     println!("3/4  Writing it out as Rust ...");
     let opts = nds_recomp::codegen::Options {
-        runtime_crate: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        runtime_crate,
         only: Vec::new(),
         rom_hash: nds_recomp::runtime::fnv(&bytes, nds_recomp::runtime::FNV_START),
         default_rom: std::fs::canonicalize(rom_path).ok().map(|p| p.display().to_string()),
@@ -346,6 +352,11 @@ fn build(rom_path: &Path, out: Option<PathBuf>, flags: BuildFlags) -> Result<(),
         // Run from the source folder so cargo uses its `.cargo/config.toml` (hardening); the
         // manifest path is then relative to that folder.
         c.args(["build", "--release", "--manifest-path", "Cargo.toml"]);
+        // The player's environment must not override that config: a global RUSTFLAGS (or a
+        // compiler wrapper standing in for rustc) would silently strip the hardening.
+        for v in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
+            c.env_remove(v);
+        }
         if timings {
             // An HTML chart of where the compile time went: source\target\cargo-timings\.
             c.arg("--timings");
@@ -401,6 +412,13 @@ fn build(rom_path: &Path, out: Option<PathBuf>, flags: BuildFlags) -> Result<(),
     progress(show, 5, 0, 1);
     let exe = out.join(format!("{stem}.exe"));
     let built = source.join("target/release/game.exe");
+    // Cargo config files elsewhere on this PC can still override the hardening in the generated
+    // `.cargo/config.toml`: prove on the exe itself that it took, or don't ship it.
+    let pe = std::fs::read(&built).map_err(|e| format!("can't read the built program {}: {e}", built.display()))?;
+    nds_recomp::codegen::verify_hardened(&pe).map_err(|e| {
+        format!("the built program lost its hardening: {e}. A RUSTFLAGS setting or a cargo config elsewhere on this PC likely overrode the build flags; remove it and build again. The new program wasn't put in place; the generated source is in {}", source.display())
+    })?;
+    drop(pe);
     if flags.verify {
         // The same short run (600 frames with a touch) recompiled and interpreted: the game
         // state must be identical, or the build isn't used.
@@ -430,20 +448,33 @@ fn build(rom_path: &Path, out: Option<PathBuf>, flags: BuildFlags) -> Result<(),
     std::fs::copy(&built, version.join(format!("{stem}.exe"))).map_err(|e| format!("can't keep a copy in {}: {e}", version.display()))?;
     let info = format!("recompiler commit: {commit}\nbuilt (UTC): {}\nROM: {}\n", nds_recomp::runtime::utc_stamp(), rom_path.display());
     std::fs::write(version.join("VERSION.txt"), info).map_err(|e| e.to_string())?;
-    // And a second copy on this PC's own disk, outside OneDrive.
-    let backup = std::env::var_os("USERPROFILE").map(|home| {
-        PathBuf::from(home).join("Backups").join("nds-recomp").join("builds").join(&stem).join(version.file_name().unwrap_or_default())
-    });
-    if let Some(dir) = &backup {
-        std::fs::create_dir_all(dir).map_err(|e| format!("can't create the backup folder {}: {e}", dir.display()))?;
-        for f in [format!("{stem}.exe"), "VERSION.txt".to_string()] {
-            std::fs::copy(version.join(&f), dir.join(&f)).map_err(|e| format!("can't back up {f} to {}: {e}", dir.display()))?;
+    // And a second copy on this PC's own disk, outside OneDrive. Only where
+    // %USERPROFILE%\Backups\nds-recomp already exists (the owner made it; players haven't),
+    // and best-effort: the game is already in place, so a failed backup must not fail the build.
+    let backup = std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join("Backups").join("nds-recomp"))
+        .filter(|root| root.is_dir())
+        .map(|root| root.join("builds").join(&stem).join(version.file_name().unwrap_or_default()));
+    let backed_up = backup.as_ref().is_some_and(|dir| {
+        let copy = || -> Result<(), String> {
+            std::fs::create_dir_all(dir).map_err(|e| format!("can't create the backup folder {}: {e}", dir.display()))?;
+            for f in [format!("{stem}.exe"), "VERSION.txt".to_string()] {
+                std::fs::copy(version.join(&f), dir.join(&f)).map_err(|e| format!("can't back up {f} to {}: {e}", dir.display()))?;
+            }
+            Ok(())
+        };
+        match copy() {
+            Ok(()) => true,
+            Err(e) => {
+                println!("     Warning: couldn't back up the build: {e}");
+                false
+            }
         }
-    }
+    });
     progress(show, 6, 1, 1);
     println!("\nDone in {:.0} s. Your game: {}", started.elapsed().as_secs_f64(), exe.display());
     println!("This build is also kept in {}", version.display());
-    if let Some(dir) = &backup {
+    if backed_up && let Some(dir) = &backup {
         println!("and backed up to {}", dir.display());
     }
     println!("Double-click it, or run it with a ROM path. It reads the art, sound and text from the ROM each time it starts.");
